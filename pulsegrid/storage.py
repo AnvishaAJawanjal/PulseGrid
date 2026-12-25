@@ -6,6 +6,7 @@ from confluent_kafka import Message
 from dotenv import dotenv_values
 
 from .schema import Event, decode
+from .detection import detect
 
 
 def connect() -> psycopg.Connection:
@@ -57,13 +58,27 @@ def store(db: psycopg.Connection, messages: list[Message]) -> Counts:
         except ValueError as exc:
             rejected.append((msg.topic(), msg.partition(), msg.offset(), str(exc)[:256]))
         else:
-            valid.append(parameters(event))
+            valid.append(event)
 
     inserted = 0
     with db.transaction(), db.cursor() as cursor:
         if valid:
-            cursor.executemany(INSERT, valid)
-            inserted = cursor.rowcount
+            cursor.executemany(INSERT + " RETURNING event_id",
+                               [parameters(e) for e in valid], returning=True)
+            alerts = []
+            for index, event in enumerate(valid):
+                if index:
+                    cursor.nextset()
+                if cursor.fetchone() is None:
+                    continue
+                inserted += 1
+                for hit in detect(event):
+                    alerts.append((event.event_id, event.vehicle_id, event.event_time, *hit))
+            if alerts:
+                cursor.executemany("""
+                    INSERT INTO anomalies (event_id, vehicle_id, event_time, kind, severity, reason)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                """, alerts)
         if rejected:
             cursor.executemany("""
                 INSERT INTO rejected_events (topic, partition_id, record_offset, reason)

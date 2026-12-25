@@ -28,6 +28,8 @@ def test_durable_replay_and_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
             # Session-local copies keep repeat tests independent of the operator's rows.
             for sql in (
                 "CREATE TEMP TABLE telemetry (LIKE public.telemetry INCLUDING ALL)",
+                "CREATE TEMP TABLE anomalies (LIKE public.anomalies INCLUDING ALL)",
+                "GRANT INSERT ON anomalies TO pulsegrid_writer",
                 "CREATE TEMP TABLE rejected_events (LIKE public.rejected_events INCLUDING ALL)",
                 "GRANT INSERT ON telemetry, rejected_events TO pulsegrid_writer",
                 "GRANT SELECT (event_id) ON telemetry TO pulsegrid_writer",
@@ -58,7 +60,7 @@ def test_durable_replay_and_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
 
             db.execute("ALTER TABLE rejected_events ADD CONSTRAINT fail CHECK (false)")
             producer = Producer(broker.LOCAL)
-            event = simulate(43, ticks=1)[0]
+            event = simulate(43, ticks=1)[0].model_copy(update={"engine_temp_c": 125.0})
             producer.produce(topic, key=event.vehicle_id, value=event.model_dump_json(), partition=0)
             producer.produce(topic, key="veh-0001", value=b'{"private":"do-not-store"}', partition=0)
             assert producer.flush(10) == 0
@@ -67,12 +69,18 @@ def test_durable_replay_and_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
                 drain(db, topic)
             db.execute("RESET ROLE")
             assert db.execute("SELECT count(*) FROM telemetry").fetchone() == (1000,)
+            assert not db.execute("SELECT kind FROM anomalies WHERE event_id=%s",
+                                  (event.event_id,)).fetchall()
             db.execute("ALTER TABLE rejected_events DROP CONSTRAINT fail")
             db.execute("SET ROLE pulsegrid_writer")
             assert drain(db, topic) == Counts(inserted=1, rejected=1)
+            broker.publish([event], False)
+            assert drain(db, topic) == Counts(duplicates=1)
             assert drain(db, topic) == Counts()
             db.execute("RESET ROLE")
             rows = db.execute("SELECT reason FROM rejected_events").fetchall()
+            assert db.execute("SELECT kind FROM anomalies WHERE event_id=%s ORDER BY kind",
+                              (event.event_id,)).fetchall() == [("gaussian_v1",), ("heat",)]
             assert len(rows) == 1 and "do-not-store" not in rows[0][0]
     finally:
         admin.delete_topics([topic], request_timeout=15)[topic].result()

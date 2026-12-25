@@ -1,4 +1,4 @@
-# Local Kafka verification and PostgreSQL persistence
+# Local Kafka, PostgreSQL, FastAPI and Streamlit
 
 Use Windows PowerShell in C:\Users\anvis\PulseGrid. Prerequisites are
 Windows Python 3.12 with the py launcher, Ubuntu on WSL2 with access to the
@@ -16,6 +16,7 @@ if (!(Test-Path .env)) { .\venv\Scripts\python.exe -m pulsegrid.init_env }
 wsl.exe -d Ubuntu -- docker compose config -q
 wsl.exe -d Ubuntu -- docker compose pull
 wsl.exe -d Ubuntu -- docker compose up -d --wait --wait-timeout 120
+.\venv\Scripts\python.exe -m pulsegrid.init_reader
 wsl.exe -d Ubuntu -- docker compose ps
 ```
 
@@ -93,7 +94,96 @@ retention before recovery. Keep the Kafka and database volumes together.
 PostgreSQL rows persist until manually removed. Monitor disk usage for
 long-running experiments.
 
+## Read API
+
+For an existing Phase 3 installation, update the virtual environment and
+provision the reader once. The following also works with Kafka stopped.
+
+```powershell
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+wsl.exe -d Ubuntu -- docker compose up -d --wait postgres
+.\venv\Scripts\python.exe -m pulsegrid.init_reader
+.\venv\Scripts\python.exe -m pulsegrid.api
+```
+
+The setup command adds READER_PASSWORD to the ignored .env if missing,
+creates the reader role if needed, installs the anomaly schema, grants SELECT
+on telemetry and findings, and installs the history index. Rerun it when
+upgrading from Phase 4 or after creating a new volume. It does not change
+an existing password. The API uses READER_PASSWORD from the process environment
+or .env and connects as pulsegrid_reader on 127.0.0.1:55432. Its queries have
+a three-second timeout. The server binds to 127.0.0.1 only. Set
+PULSEGRID_API_PORT to override port 8000. Keep this unauthenticated service local.
+
+Open [Swagger UI](http://127.0.0.1:8000/docs) for interactive requests.
+Its assets are local. The schema is at /openapi.json. In a second PowerShell:
+
+```powershell
+$base = 'http://127.0.0.1:8000'
+Invoke-RestMethod "$base/health"
+Invoke-RestMethod "$base/ready"
+Invoke-RestMethod "$base/fleet/summary"
+Invoke-RestMethod "$base/vehicles"
+Invoke-RestMethod "$base/vehicles/veh-0001"
+Invoke-RestMethod "$base/vehicles/veh-0001/telemetry?start=2026-01-01T00:00:00Z&end=2026-01-01T00:01:00Z&limit=10&offset=0"
+```
+
+Health checks process liveness. Readiness checks telemetry access and returns
+503 on database failure. A malformed ID or invalid history filter returns 422.
+Unknown vehicles and missing latest observations return 404.
+
+Reporting counts vehicles with recorded observations regardless of age.
+Positive speed means moving. Stationary vehicles are idle with ignition on
+and off otherwise. Check event_time for freshness. Location is null when
+the latest observation lacks coordinates, including the default simulation.
+
+History is newest first with descending event ID as the tie breaker.
+Use timezone-aware timestamps with inclusive start and exclusive end, at
+most 31 days apart. Encode a positive offset's plus sign as %2B. One bound
+implies a 24-hour window. Omitting both returns the 24 hours through the
+latest event. Limit defaults to 50 (1–100), offset to 0 (0–10000). Increase
+offset by limit while has_more is true. Narrow the window for deeper pages.
+Concurrent inserts can shift offset-based pages.
+
+Stop the API with Ctrl+C before stopping PostgreSQL.
+
+## Live dashboard and alert queries
+
+Start Kafka, PostgreSQL and the API as described in the [quick start](../README.md).
+In a second PowerShell tab run the UI.
+
+```powershell
+.\venv\Scripts\python.exe -m streamlit run dashboard.py --server.address 127.0.0.1
+```
+
+Open [PulseGrid](http://127.0.0.1:8501). In a third tab run the drive.
+It owns the writer loop. Avoid running the standalone processor concurrently.
+
+```powershell
+.\venv\Scripts\python.exe -m pulsegrid.demo --ticks 150 --seed 82
+```
+
+By default, the demo starts at current UTC. For replay add the same
+`--start 2026-01-02T00:00:00Z` to both drives and keep the same seed.
+Older drives may be outside the visible time window. Start and stop
+instructions for a guided walkthrough are in [the pilot brief](product.md).
+
+GET /fleet/window takes minutes from 1 to 60 and an optional vehicle.
+The map and analytics use up to 100 readings per vehicle in that window.
+The alert list shows the latest 12 findings. GET /anomalies supports
+vehicle, limit, offset and an optional pair of start and end timestamps
+spanning up to 31 days. Both filters use measurement time.
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8000/fleet/window?minutes=5&vehicle=veh-0003'
+Invoke-RestMethod 'http://127.0.0.1:8000/anomalies?vehicle=veh-0003&limit=12'
+.\venv\Scripts\python.exe -m pulsegrid.evaluate
+```
+
 ## Tests and resource checks
+
+For an isolated run use [the QA procedure](verification.md). The following
+commands target the currently running local stack.
 
 ```powershell
 .\venv\Scripts\python.exe -m pytest -q
@@ -102,8 +192,9 @@ try { .\venv\Scripts\python.exe -m pytest -q } finally { Remove-Item Env:PULSEGR
 wsl.exe -d Ubuntu -- docker stats --no-stream pulsegrid-kafka-1 pulsegrid-postgres-1
 ```
 
-The first command skips both services. The opt-in suite uses disposable
-topics and session-local copies of the PostgreSQL tables. To measure load, run the stats
+The first command skips service integration. The opt-in suite needs both
+containers and the reader role. It uses disposable topics, session-local
+table copies and rollback-only API fixtures. To measure load, run the stats
 command in a second terminal during a paced batch. Container measurements
 exclude Windows Python and the WSL VM overhead.
 

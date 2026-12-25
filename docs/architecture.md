@@ -4,9 +4,7 @@
 
 PulseGrid demonstrates a local-first pipeline that accepts synthetic vehicle
 telemetry, validates and processes events, identifies operational anomalies,
-and serves current operational views. Phase 1 defines the architecture and
-contracts; it does not implement services, deploy containers, or install
-dependencies.
+and serves current operational views. This document covers the local MVP.
 
 The MVP is not a vehicle-control system and does not send commands to vehicles.
 It uses synthetic data only. Driver identity, customer details, and other
@@ -23,12 +21,11 @@ personal information are not part of the telemetry contract.
 | FastAPI | Exposes read-only endpoints for health and operational views, such as latest vehicle state, fleet summaries, and anomalies. |
 | Streamlit | Displays the operator dashboard by calling FastAPI; it does not connect directly to PostgreSQL or Kafka. |
 
-For local development, Compose will run only the required services: one
-lightweight Kafka broker in KRaft mode, PostgreSQL, and the application
-processes. Resource limits and conservative Kafka/PostgreSQL defaults should
-be selected when the Compose implementation is added. Avoid optional
-infrastructure such as a schema registry, distributed cache, or separate
-monitoring stack in the initial setup.
+Docker Compose runs Kafka 4.1.2 (1 GiB, one CPU) and PostgreSQL 17.9
+(384 MiB, half a CPU) on separate networks and named volumes. Windows Python
+3.12 runs the simulator, processor, FastAPI and Streamlit. Only loopback
+ports are published. The broker has three partitions, replication factor one,
+24-hour retention and a 100 MiB target per partition.
 
 ## Data flow and delivery semantics
 
@@ -57,14 +54,13 @@ timestamps and handled explicitly by query and anomaly logic.
 
 ### Invalid records and recovery
 
-Validation failures should be observable with a reason and safe event
-metadata, without logging full payloads or sensitive values. The implementation
-should define a bounded retry policy for transient database failures and a
-clear operational path for permanently invalid records (for example, a
-dedicated invalid-event topic with restricted retention). It must not silently
-skip an event or commit its offset before the failure is recorded. Retry and
-invalid-event handling are implementation details to settle before the
-processor is deployed.
+One writer drains a snapshot of all partitions in batches of up to 250.
+Invalid records store a bounded reason in rejected_events keyed by topic,
+partition and offset. The same transaction stores accepted rows and findings.
+Only newly inserted IDs enter detection. A duplicate keeps the first row.
+The standalone processor retries operational failures up to three attempts.
+The demo stops on failure. Restart the processor to drain retained messages.
+Investigate expired offset ranges manually before resuming.
 
 ## Telemetry event contract
 
@@ -129,32 +125,37 @@ account for late or out-of-order arrivals. Bounds above are contract-level
 sanity bounds, not statements of vehicle capability; revise them only through
 a documented schema/rule change.
 
-### Anomaly examples
+### Implemented detectors
 
-The initial processor can produce explainable rule-based findings, such as
-speed above a configured operational threshold, engine temperature above a
-configured threshold, an odometer decrease for the same vehicle, a sequence
-gap, or an unusually long period without telemetry. Store a stable anomaly
-type, event/vehicle reference, detection time, severity, and concise reason.
-Thresholds should be explicit configuration and tests should cover boundary
-values. A rule must define how late data is treated; do not assume Kafka
-arrival order is event-time order.
+For each newly accepted observation, flag speed above 105 km/h or engine
+temperature above 105 °C as high severity, and fuel below 10% as medium.
+The Gaussian model estimates feature means and population deviations from
+2,000 normal simulator observations (seed 710). It flags the sum of squared
+standardized speed, temperature and battery voltage above 14 as medium.
+If a model input is absent, applicable rules still run. This model assumes
+independent features. Its scores are distances, not failure probabilities.
+
+Each detector uses only the current measurement, so late arrivals have the
+same result. There is no retroactive scoring of already stored telemetry.
+Anomalies reference telemetry and use (event_id, kind) as their primary key.
+Measurement and detection times are separate. The reader setup command
+applies db/002_anomalies.sql to new and existing volumes.
+
+### Future anomaly examples
+
+Odometer regression, sequence gaps and extended silence are possible future
+detectors. They require explicit late-data and restart policies. The batch
+verifier checks sequence order within its run. Current persisted findings
+cover only the point detectors described above.
 
 ## Persistence and API outline
 
-PostgreSQL should have logical records for accepted telemetry and anomalies.
-Telemetry has a unique constraint on `event_id`; anomaly identity should be
-stable for a given event and rule so processing a duplicate cannot duplicate
-findings. Index at least vehicle and event time for recent-vehicle views, and
-anomaly detection time/severity for the dashboard. Retention and any
-aggregation tables should be explicit decisions rather than unbounded growth.
-
-FastAPI should initially provide health/readiness and read-only fleet summary,
-latest vehicle telemetry, and anomaly-list views. Apply pagination and bounded
-time ranges. Validate query parameters and response shapes, return appropriate
-client errors for invalid input, and avoid returning raw internal errors or
-database details. Streamlit should call these endpoints and display stale or
-unavailable state clearly instead of presenting it as live data.
+The writer inserts accepted telemetry, rejection metadata and findings.
+The API reader has SELECT access to telemetry and findings. History uses
+descending event time and event ID, with a 100-row page limit. The fleet
+window returns at most 100 observations per vehicle and 1,000 total.
+Streamlit displays the latest available observations in UTC, marks stale
+or future timestamps and reports API failures. See the [API guide](local-development.md#read-api).
 
 ## Security and privacy
 
@@ -185,12 +186,10 @@ external network access or depend on wall-clock timing.
   anomaly identity, and offset-after-commit behavior.
 - **API:** valid responses, pagination/time bounds, invalid parameters, and
   sanitized errors.
-- **Integration:** a small local Kafka/PostgreSQL path when Compose support is
-  implemented; keep fast unit tests runnable without containers.
+- **Integration:** isolated Kafka/PostgreSQL, API and Streamlit checks.
 
-The exact test command planned for the Python project is
-`python -m pytest`. Record Python 3.12 and dependency/service image versions
-explicitly as the implementation is introduced.
+Use `python -m pytest`. The [verification guide](verification.md) covers
+integration and crash recovery, plus the opt-in bounded load exercise.
 
 ## Reproducibility and operations
 
@@ -198,7 +197,8 @@ Use a configured random seed, deterministic event-ID generation, and an
 explicit simulation clock so the same inputs produce the same event sequence
 and IDs in tests. A retry of one emitted event must always reuse its original
 ID. Version the event schema and document changes; do not silently reinterpret
-old messages. Pin Python dependencies and container image versions when
-implementation begins. Provide safe defaults, health checks, bounded local
-data volumes, and documented reset behavior for any future Compose setup. No
-containers or dependencies are started or installed in this Phase 1 work.
+old messages. Dependencies are pinned in requirements.txt and service
+images by digest in compose.yaml. The verification simulator uses fixed
+timestamps. The live drive uses a UTC start, seed, vehicle and observation
+time in deterministic IDs. Give it an explicit start for reproducible runs.
+PostgreSQL history has no automatic pruning. Monitor local disk space.

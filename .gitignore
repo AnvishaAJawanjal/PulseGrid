@@ -17,16 +17,25 @@ htmlcov/
 .env
 .env.*
 !.env.example
+.streamlit/secrets.toml
 *.pem
 *.key
+*.p12
+*.pfx
 
 # Local databases, logs, and generated data
 *.sqlite
 *.sqlite3
 *.db
 *.log
+*.log.*
+logs/
 data/
 artifacts/
+generated/
+exports/
+*.jsonl
+*.parquet
 
 # Editors and operating systems
 .vscode/

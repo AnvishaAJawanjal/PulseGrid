@@ -8,10 +8,10 @@ analytics. It is designed to run locally with a small Docker Compose setup.
 
 ## Current status
 
-Phase 2 implements a local Kafka broker, deterministic simulator and finite
-verification consumer. Follow the [Windows setup and run guide](docs/local-development.md)
-to produce and verify 1,000 events. The durable processor, database, API and
-dashboard below are planned for later phases.
+Phase 3 adds a PostgreSQL writer to the local Kafka simulator and verifier.
+Follow the [Windows setup and run guide](docs/local-development.md) to
+produce, verify, persist and replay 1,000 events. Anomaly processing, the API
+and dashboard remain planned.
 
 ## Planned MVP at a glance
 
@@ -62,4 +62,4 @@ with the Python 3.12 environment active, run:
 python -m pytest
 ```
 
-The Kafka integration test requires an explicit opt-in documented in the guide.
+The Kafka and PostgreSQL integration tests require an explicit opt-in documented in the guide.

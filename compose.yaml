@@ -1,5 +1,25 @@
 name: pulsegrid
 services:
+  postgres:
+    image: postgres:17.9-alpine@sha256:c7526c0f6c3f30260a563d7bcf8ad778effac59a44f8ffa86678c35418338609
+    ports:
+      - "127.0.0.1:55432:5432"
+    networks: [database]
+    mem_limit: 384m
+    cpus: 0.5
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=20"]
+    environment:
+      POSTGRES_DB: pulsegrid
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run python -m pulsegrid.init_env}
+      WRITER_PASSWORD: ${WRITER_PASSWORD:?Missing writer password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/001_telemetry.sql:/docker-entrypoint-initdb.d/001_telemetry.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "pulsegrid"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
   kafka:
     image: apache/kafka:4.1.2@sha256:5cc2a2fd93fa2687b44015eee04fb2c3edd9e526bd64bf8bec5ff1e268772e0e
     ports:
@@ -32,3 +52,6 @@ services:
       timeout: 20s
 volumes:
   broker:
+  pgdata:
+networks:
+  database:

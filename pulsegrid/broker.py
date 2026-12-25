@@ -22,9 +22,14 @@ def ensure_topic() -> None:
     except KafkaException as exc:
         if exc.args[0].code() != KafkaError.TOPIC_ALREADY_EXISTS:
             raise
-    topic = admin.list_topics(TOPIC, timeout=15).topics[TOPIC]
-    if topic.error or len(topic.partitions) != PARTITIONS:
-        raise RuntimeError("expected telemetry.raw with three partitions")
+    # Creation may complete before metadata for every leader is available.
+    for _ in range(20):
+        topic = admin.list_topics(TOPIC, timeout=5).topics.get(TOPIC)
+        if topic and not topic.error and len(topic.partitions) == PARTITIONS:
+            if all(p.leader >= 0 for p in topic.partitions.values()):
+                return
+        sleep(0.25)
+    raise RuntimeError(f"expected {TOPIC} with three ready partitions")
 
 
 class Verifier:

@@ -2,18 +2,18 @@
 
 **Real-Time Fleet & Operations Intelligence Platform**
 
-PulseGrid is a planned portfolio project for ingesting simulated vehicle
+PulseGrid is a portfolio project for ingesting simulated vehicle
 telemetry, detecting operational anomalies, and presenting live fleet
 analytics. It is designed to run locally with a small Docker Compose setup.
 
 ## Current status
 
-This repository currently contains the Phase 1 architecture and development
-guidance only. It does not yet include application code, a telemetry
-simulator, Docker Compose services, or a runnable environment. No dependencies
-or containers have been installed or started.
+Phase 2 implements a local Kafka broker, deterministic simulator and finite
+verification consumer. Follow the [Windows setup and run guide](docs/local-development.md)
+to produce and verify 1,000 events. The durable processor, database, API and
+dashboard below are planned for later phases.
 
-## MVP at a glance
+## Planned MVP at a glance
 
 ```text
 Synthetic simulator
@@ -55,13 +55,11 @@ providers are outside this MVP.
 
 ## Development and testing
 
-Contributor instructions, validation expectations, and the planned test
-command are in [AGENTS.md](AGENTS.md). When the Python application is
-implemented, the intended test command is:
+See [AGENTS.md](AGENTS.md) for contributor guidance. From the project root
+with the Python 3.12 environment active, run:
 
 ```text
 python -m pytest
 ```
 
-There is no runnable setup or test command yet because Phase 1 is
-documentation-only.
+The Kafka integration test requires an explicit opt-in documented in the guide.
